@@ -15,6 +15,7 @@ let pullStart = null;
 let refreshTimer;
 let selectedDateMode = false;
 const rosterStatsCache = new Map();
+const standingsCache = new Map();
 const visibleLeagues = new Set(TEAMS.map(config => config.league));
 let feedGames = [];
 let feedErrors = [];
@@ -100,6 +101,7 @@ function isLiveOrUpcoming(event) {
   return gameDate >= new Date() || isToday;
 }
 async function loadGames() {
+  standingsCache.clear();
   const thisRequest = ++requestId;
   $('#refresh-message').textContent = 'Checking ESPN for scores…';
   gameList.setAttribute('aria-busy', 'true');
@@ -165,7 +167,7 @@ function renderGame(event, config) {
     <div class="score-wrap ${config.sport === 'baseball' ? 'baseball-score' : ''}"><div class="score-head" style="--periods:${periods};--summary-columns:${summaryHeaders.length}"><span></span>${periodHeaders.map(h => `<span>${safeText(h)}</span>`).join('')}${summaryHeaders.map(h => `<span>${safeText(h)}</span>`).join('')}</div>
       ${renderTeamRow(away, awayScores.values, periods, config, false)}${renderTeamRow(home, homeScores.values, periods, config, true)}
     </div>
-    <details class="game-detail"><summary><span class="detail-label"><span class="detail-icon">▤</span> GAME &amp; PLAYER STATS</span><span class="chevron">⌄</span></summary><div class="stats-content"><div class="stats-tabs"><button class="${defaultTab === 'game' ? 'selected' : ''}" data-tab="game">Game stats</button><button class="${defaultTab === 'players' ? 'selected' : ''}" data-tab="players">Player stats</button></div><div class="stats-pane ${defaultTab === 'game' ? 'selected' : ''}" data-pane="game"><p class="empty-stats">Open to load this game’s box score.</p></div><div class="stats-pane ${defaultTab === 'players' ? 'selected' : ''}" data-pane="players"><p class="empty-stats">Player stats will appear when ESPN provides a box score.</p></div></div></details>
+    <details class="game-detail"><summary><span class="detail-label"><span class="detail-icon">▤</span> STATS &amp; STANDINGS</span><span class="chevron">⌄</span></summary><div class="stats-content"><div class="stats-tabs"><button class="${defaultTab === 'game' ? 'selected' : ''}" data-tab="game">Game stats</button><button class="${defaultTab === 'players' ? 'selected' : ''}" data-tab="players">Player stats</button><button class="${defaultTab === 'standings' ? 'selected' : ''}" data-tab="standings">Standings</button></div><div class="stats-pane ${defaultTab === 'game' ? 'selected' : ''}" data-pane="game"><p class="empty-stats">Open to load this game’s box score.</p></div><div class="stats-pane ${defaultTab === 'players' ? 'selected' : ''}" data-pane="players"><p class="empty-stats">Player stats will appear when ESPN provides a box score.</p></div><div class="stats-pane ${defaultTab === 'standings' ? 'selected' : ''}" data-pane="standings"><p class="empty-stats">Open to load league standings.</p></div></div></details>
   </article>`;
 }
 function renderTeam(competitor, config) {
@@ -610,43 +612,215 @@ function extractPlayerStats(summary, card) {
   if (card.dataset.sport === 'basketball') return extractBasketballPlayerStats(summary, card);
   return extractFootballPlayerStats(summary, card);
 }
+function ordinalRank(rank) {
+  if (!Number.isFinite(rank)) return '—';
+  const mod100 = rank % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${rank}th`;
+  return `${rank}${({ 1: 'st', 2: 'nd', 3: 'rd' }[rank % 10] || 'th')}`;
+}
+function standingStat(entry, names) {
+  const stats = entry?.stats || [];
+  for (const name of names) {
+    const found = stats.find(item => item.name === name);
+    if (found) return found;
+  }
+  return {};
+}
+function standingNumber(entry, names, fallback = 0) {
+  const value = standingStat(entry, names).value;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+function sortStandingEntries(entries, league) {
+  return [...entries].sort((a, b) => {
+    const seedA = standingNumber(a, ['playoffSeed'], 999);
+    const seedB = standingNumber(b, ['playoffSeed'], 999);
+    if (seedA !== seedB) return seedA - seedB;
+    if (league === 'nhl') {
+      const ptsDiff = standingNumber(b, ['points']) - standingNumber(a, ['points']);
+      if (ptsDiff) return ptsDiff;
+      const gpDiff = standingNumber(a, ['gamesPlayed'], 999) - standingNumber(b, ['gamesPlayed'], 999);
+      if (gpDiff) return gpDiff;
+    } else {
+      const pctDiff = standingNumber(b, ['winPercent']) - standingNumber(a, ['winPercent']);
+      if (pctDiff) return pctDiff;
+    }
+    const winsDiff = standingNumber(b, ['wins']) - standingNumber(a, ['wins']);
+    if (winsDiff) return winsDiff;
+    return standingNumber(b, ['pointDifferential']) - standingNumber(a, ['pointDifferential']);
+  });
+}
+async function fetchLeagueStandings(sport, league) {
+  const cacheKey = `${sport}/${league}`;
+  if (standingsCache.has(cacheKey)) return standingsCache.get(cacheKey);
+  const promise = (async () => {
+    const response = await fetch(`https://site.api.espn.com/apis/v2/sports/${sport}/${league}/standings?level=3`, { signal: AbortSignal.timeout(12000) });
+    if (!response.ok) throw new Error(`ESPN standings returned ${response.status}`);
+    return response.json();
+  })();
+  standingsCache.set(cacheKey, promise);
+  try {
+    return await promise;
+  } catch (error) {
+    standingsCache.delete(cacheKey);
+    throw error;
+  }
+}
+function renderStandingsTable(title, entries, league, teamId, opponentIds) {
+  const columns = league === 'nhl'
+    ? [
+        { label: 'GP', names: ['gamesPlayed'] },
+        { label: 'W', names: ['wins'] },
+        { label: 'L', names: ['losses'] },
+        { label: 'OTL', names: ['otLosses', 'overtimeLosses'] },
+        { label: 'PTS', names: ['points'] },
+        { label: 'DIFF', names: ['pointDifferential', 'pointsDiff'] },
+        { label: 'STRK', names: ['streak'] }
+      ]
+    : league === 'baseball' || league === 'mlb'
+      ? [
+          { label: 'W', names: ['wins'] },
+          { label: 'L', names: ['losses'] },
+          { label: 'PCT', names: ['winPercent'] },
+          { label: 'GB', names: ['gamesBehind'] },
+          { label: 'DIFF', names: ['pointDifferential'] },
+          { label: 'STRK', names: ['streak'] }
+        ]
+      : [
+          { label: 'W', names: ['wins'] },
+          { label: 'L', names: ['losses'] },
+          { label: 'T', names: ['ties'] },
+          { label: 'PCT', names: ['winPercent'] },
+          { label: 'GB', names: ['gamesBehind'] },
+          { label: 'DIFF', names: ['pointDifferential', 'differential'] },
+          { label: 'STRK', names: ['streak'] }
+        ];
+  const rows = entries.map((entry, index) => {
+    const team = entry.team || {};
+    const id = String(team.id || '');
+    const isFeatured = id === teamId;
+    const isOpponent = !isFeatured && opponentIds.has(id);
+    const logo = team.logo || team.logos?.[0]?.href;
+    const name = team.shortDisplayName || team.displayName || team.name || team.abbreviation || 'Team';
+    const rowClass = isFeatured ? 'standing-featured' : isOpponent ? 'standing-opponent' : '';
+    const cells = columns.map(col => `<td>${safeText(standingStat(entry, col.names).displayValue ?? '—')}</td>`).join('');
+    return `<tr class="${rowClass}"><td>${index + 1}</td><td><span class="standings-team">${logo ? `<img src="${safeText(logo)}" alt="" loading="lazy" />` : ''}${safeText(name)}</span></td>${cells}</tr>`;
+  }).join('');
+  return `<section class="standings-section"><h4>${safeText(title)}</h4><div class="standings-table-wrap"><table class="standings-table"><thead><tr><th>#</th><th>TEAM</th>${columns.map(col => `<th>${col.label}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div></section>`;
+}
+function renderLeagueStandings(data, card) {
+  const { league, teamId, homeTeam, awayTeam } = card.dataset;
+  const opponentIds = new Set([homeTeam, awayTeam].filter(id => id && id !== teamId));
+  const conferences = data?.children || [];
+  let teamEntry = null;
+  let teamDivision = null;
+  let teamConference = null;
+  const conferenceEntries = [];
+  const allEntries = [];
+
+  for (const conf of conferences) {
+    const divisions = conf.children?.length ? conf.children : [{ name: conf.name, standings: conf.standings }];
+    const entriesInConf = [];
+    for (const div of divisions) {
+      const entries = div.standings?.entries || [];
+      entriesInConf.push(...entries);
+      allEntries.push(...entries);
+      const match = entries.find(entry => String(entry.team?.id) === teamId);
+      if (match) {
+        teamEntry = match;
+        teamDivision = { name: div.name || conf.name || 'Division', entries: sortStandingEntries(entries, league) };
+        teamConference = conf;
+      }
+    }
+    if (teamConference === conf) conferenceEntries.push(...sortStandingEntries(entriesInConf, league));
+  }
+
+  if (!teamEntry || !teamDivision) return '<p class="empty-stats">League standings are not available right now.</p>';
+  const divRank = teamDivision.entries.findIndex(entry => String(entry.team?.id) === teamId) + 1;
+  const confRank = conferenceEntries.findIndex(entry => String(entry.team?.id) === teamId) + 1;
+  const overallEntries = [...allEntries].sort((a, b) => {
+    if (league === 'nhl') {
+      const ptsDiff = standingNumber(b, ['points']) - standingNumber(a, ['points']);
+      if (ptsDiff) return ptsDiff;
+      const gpDiff = standingNumber(a, ['gamesPlayed'], 999) - standingNumber(b, ['gamesPlayed'], 999);
+      if (gpDiff) return gpDiff;
+    } else {
+      const pctDiff = standingNumber(b, ['winPercent']) - standingNumber(a, ['winPercent']);
+      if (pctDiff) return pctDiff;
+    }
+    const winsDiff = standingNumber(b, ['wins']) - standingNumber(a, ['wins']);
+    if (winsDiff) return winsDiff;
+    return standingNumber(b, ['pointDifferential']) - standingNumber(a, ['pointDifferential']);
+  });
+  const overallRank = overallEntries.findIndex(entry => String(entry.team?.id) === teamId) + 1;
+  const teamName = teamEntry.team?.shortDisplayName || teamEntry.team?.displayName || 'Tampa Bay';
+  const record = league === 'nhl'
+    ? `${standingStat(teamEntry, ['wins']).displayValue ?? '0'}-${standingStat(teamEntry, ['losses']).displayValue ?? '0'}-${standingStat(teamEntry, ['otLosses', 'overtimeLosses']).displayValue ?? '0'} (${standingStat(teamEntry, ['points']).displayValue ?? '0'} PTS)`
+    : `${standingStat(teamEntry, ['wins']).displayValue ?? '0'}-${standingStat(teamEntry, ['losses']).displayValue ?? '0'}${league === 'nfl' && standingNumber(teamEntry, ['ties']) ? `-${standingStat(teamEntry, ['ties']).displayValue}` : ''} (${standingStat(teamEntry, ['winPercent']).displayValue ?? '—'})`;
+
+  const chips = [
+    `<span class="stat-chip"><span>${safeText(teamDivision.name)}</span><b>${ordinalRank(divRank)}</b></span>`,
+    teamConference?.name ? `<span class="stat-chip"><span>${safeText(teamConference.name)}</span><b>#${confRank}</b></span>` : '',
+    overallRank > 0 ? `<span class="stat-chip"><span>${safeText(league.toUpperCase())} Overall</span><b>#${overallRank} of ${overallEntries.length}</b></span>` : '',
+    `<span class="stat-chip"><span>${safeText(teamName)}</span><b>${safeText(record)}</b></span>`
+  ].filter(Boolean).join('');
+
+  const divSection = renderStandingsTable(teamDivision.name, teamDivision.entries, league, teamId, opponentIds);
+  const confSection = conferenceEntries.length > teamDivision.entries.length
+    ? renderStandingsTable(teamConference.name || `${league.toUpperCase()} Standings`, conferenceEntries, league, teamId, opponentIds)
+    : '';
+  return `<div class="standings-summary">${chips}</div>${divSection}${confSection}`;
+}
 async function loadSummary(card) {
   if (card.dataset.loaded === 'true' || card.dataset.loading === 'true') return;
   card.dataset.loading = 'true';
-  const panes = card.querySelectorAll('.stats-pane');
-  panes.forEach(pane => { pane.innerHTML = '<p class="empty-stats"><span class="refresh-spinner"></span> Loading game stats…</p>'; });
+  const gamePane = card.querySelector('[data-pane="game"]');
+  const playersPane = card.querySelector('[data-pane="players"]');
+  const standingsPane = card.querySelector('[data-pane="standings"]');
+  [gamePane, playersPane].forEach(pane => { pane.innerHTML = '<p class="empty-stats"><span class="refresh-spinner"></span> Loading game stats…</p>'; });
+  if (standingsPane) standingsPane.innerHTML = '<p class="empty-stats"><span class="refresh-spinner"></span> Loading standings…</p>';
   const { sport, league, event } = card.dataset;
   const useRosterAverages = card.dataset.state === 'pre';
-  let summary = null;
-  try {
-    const response = await fetch(`${ESPN}/${sport}/${league}/summary?event=${event}`);
-    if (!response.ok) throw new Error(`ESPN returned ${response.status}`);
-    summary = await response.json();
-  } catch {
-    if (!useRosterAverages) {
-      panes.forEach(pane => { pane.innerHTML = '<p class="empty-stats">Could not load stats from ESPN. Close and reopen to try again.</p>'; });
-      card.dataset.loading = 'false';
-      return;
-    }
+  const [summaryResult, standingsResult] = await Promise.allSettled([
+    fetch(`${ESPN}/${sport}/${league}/summary?event=${event}`).then(response => {
+      if (!response.ok) throw new Error(`ESPN returned ${response.status}`);
+      return response.json();
+    }),
+    fetchLeagueStandings(sport, league)
+  ]);
+
+  if (standingsPane) {
+    standingsPane.innerHTML = standingsResult.status === 'fulfilled'
+      ? renderLeagueStandings(standingsResult.value, card)
+      : '<p class="empty-stats">Could not load standings from ESPN. Close and reopen to try again.</p>';
   }
-  panes[0].innerHTML = summary ? extractGameStats(summary, card) : '<p class="empty-stats">Game stats are available after the game begins.</p>';
+
+  const summary = summaryResult.status === 'fulfilled' ? summaryResult.value : null;
+  if (!summary && !useRosterAverages) {
+    gamePane.innerHTML = '<p class="empty-stats">Could not load stats from ESPN. Close and reopen to try again.</p>';
+    playersPane.innerHTML = '<p class="empty-stats">Could not load stats from ESPN. Close and reopen to try again.</p>';
+    card.dataset.loading = 'false';
+    return;
+  }
+
+  gamePane.innerHTML = summary ? extractGameStats(summary, card) : '<p class="empty-stats">Game stats are available after the game begins.</p>';
   if (useRosterAverages) {
     try {
-      if (sport === 'hockey') panes[1].innerHTML = '<p class="empty-stats">Skater and goaltender stats will appear when ESPN provides game-day lineups.</p>';
-      else if (sport === 'baseball') panes[1].innerHTML = '<p class="empty-stats">Batting and pitching stats will appear when ESPN provides game-day lineups.</p>';
+      if (sport === 'hockey') playersPane.innerHTML = '<p class="empty-stats">Skater and goaltender stats will appear when ESPN provides game-day lineups.</p>';
+      else if (sport === 'baseball') playersPane.innerHTML = '<p class="empty-stats">Batting and pitching stats will appear when ESPN provides game-day lineups.</p>';
       else if (league === 'nfl') {
         const { html } = await extractUpcomingFootballRoster(card);
-        panes[1].innerHTML = html;
+        playersPane.innerHTML = html;
       }
-      else if (sport === 'basketball') panes[1].innerHTML = await extractUpcomingBasketballRoster(card);
+      else if (sport === 'basketball') playersPane.innerHTML = await extractUpcomingBasketballRoster(card);
       else {
         const { html } = await extractUpcomingFootballRoster(card);
-        panes[1].innerHTML = html;
+        playersPane.innerHTML = html;
       }
     }
-    catch { panes[1].innerHTML = '<p class="empty-stats">Roster averages could not be loaded right now.</p>'; }
+    catch { playersPane.innerHTML = '<p class="empty-stats">Roster averages could not be loaded right now.</p>'; }
   } else {
-    panes[1].innerHTML = extractPlayerStats(summary, card);
+    playersPane.innerHTML = extractPlayerStats(summary, card);
   }
   card.dataset.loaded = 'true';
   card.dataset.loading = 'false';
