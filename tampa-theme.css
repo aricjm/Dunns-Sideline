@@ -1,0 +1,36 @@
+:root{--accent:#00a3e0;--gold:#5eb8e4;--red:#d50a0a;--lightning-blue:#00a3e0;--rays-blue:#79bce8;--buccaneers-red:#d50a0a}
+body{background:radial-gradient(ellipse 82% 430px at 50% -260px,#123e60 0%,transparent 76%),var(--bg)}
+.brand-mark,.brand-mark img{background:#092b49;color:#fff;border-radius:50%;width:39px;height:39px;display:grid;place-items:center}
+.brand-mark span{color:#fff;font:900 17px 'Barlow Condensed',sans-serif;letter-spacing:-1px;margin:0;transform:rotate(-8deg)}
+.brand-copy strong{color:#f7f6f2}
+.live-indicator i{background:var(--red);box-shadow:0 0 10px #d50a0a88}
+.icon-button:hover,.team-pill:focus-visible{border-color:var(--lightning-blue);color:var(--lightning-blue)}
+.hero{background:linear-gradient(110deg,#091b2e 0%,#0c4168 53%,#00a3e0 100%);border-color:#164b70}
+.hero:after{background:linear-gradient(90deg,#071523 0%,#071c31e8 44%,#071c3120 90%)}
+.gold-rule{background:var(--lightning-blue)}
+.hero h1 em,.section-heading h2 span{color:#67c8ef}
+.hero-ball{width:min(54%,540px);height:auto;aspect-ratio:2026/869;right:48px;border:0;background:transparent;box-shadow:none;transform:translateY(-50%);gap:0}
+.hero-ball:before{inset:13px;border-color:#178bbb}.hero-ball:after{inset:27px;border-color:#206087}
+.hero-ball img{display:block;width:100%;height:auto;object-fit:contain;transform:none;filter:drop-shadow(0 10px 20px #0008)}
+.team-pills .team-pill.active{border-color:color-mix(in srgb,var(--team-accent) 55%,#294055);background:color-mix(in srgb,var(--team-accent) 14%,#181a1c);color:#f1f5f8}
+.team-pill.active .team-icon,.team-pill.active b{color:var(--team-accent)}
+.team-pill .team-icon{width:auto;height:auto;color:#9ba9b4;font-size:13px;line-height:1}
+.refresh-spinner{border-color:#374858;border-top-color:var(--lightning-blue)}
+.upcoming-button{border-color:#20587a;background:#112d40;color:#b9e8fb}.upcoming-button:hover{border-color:var(--lightning-blue);color:#67c8ef}
+.date-divider{color:#75cff2}.date-divider:before{background:linear-gradient(90deg,transparent,#236b92)}.date-divider:after{background:linear-gradient(90deg,#236b92,transparent)}
+.league-tag{color:var(--team-accent,var(--lightning-blue))}.status.live{color:#fc4444}.status.live:before{background:#d50a0a}
+.game-card{border-color:#303942}.game-card[style*="--team-accent"]{border-top:2px solid var(--team-accent)}
+.team-info .team-name{color:#f1f3f6}.team-info.featured-team .team-name,.team-row.winner .team-name,.team-row.winner .period-score.total{color:var(--team-accent,var(--lightning-blue))}.team-monogram{color:var(--team-accent,var(--lightning-blue))}
+.period-score.total{color:var(--team-accent,var(--lightning-blue))}.team-row.winner .team-name{color:var(--team-accent,var(--lightning-blue))}
+.basketball-team-stats>h4,.football-team-stats>h4,.sport-team-stats>h5{color:var(--team-accent,var(--lightning-blue))}
+.game-comparison .comparison-team.featured-team{color:var(--team-accent,var(--lightning-blue))}
+.game-comparison .comparison-track span{background:var(--team-accent,var(--lightning-blue))}
+.team-pill:focus-visible{outline-color:var(--lightning-blue)}.footer-mark{color:#6bc8ed}.footer-cheer svg{stroke:#d50a0a}
+.team-row.winner .team-rank{background:color-mix(in srgb,var(--team-accent,#00a3e0) 22%,#171a1e);border-color:var(--team-accent,#00a3e0)}
+.stats-tabs button.selected{color:var(--team-accent,var(--lightning-blue));border-bottom-color:var(--team-accent,var(--lightning-blue))}
+.baseball-score .score-head,.baseball-score .team-row{grid-template-columns:minmax(92px,1.4fr) repeat(var(--periods,9),minmax(17px,.5fr)) repeat(var(--summary-columns,3),minmax(24px,.6fr))}
+.baseball-score .baseball-total{text-align:center;color:#dadde1;font-size:10px;font-weight:700}.baseball-score .period-score.total{color:#7fcdf0}
+.football-team-stats .football-total-row th,.football-team-stats .football-total-row td,.totals-table td,.totals-table .player-heading{background:#242526;color:#d9eefa}
+@media(min-width:900px){.hero-ball{right:48px;width:min(54%,540px)}}
+@media(max-width:620px){.brand-mark,.brand-mark img{width:34px;height:34px}.hero{background:linear-gradient(110deg,#091b2e 0%,#0c4168 56%,#007db3 100%)}.hero-ball{width:min(49%,290px);right:12px;height:auto;opacity:.66}.baseball-score .score-head,.baseball-score .team-row{grid-template-columns:minmax(81px,1.3fr) repeat(var(--periods,9),minmax(14px,.46fr)) repeat(var(--summary-columns,3),minmax(19px,.55fr))}.baseball-score .score-head{font-size:6px}.baseball-score .team-name{font-size:9px}.baseball-score .period-score,.baseball-score .baseball-total{font-size:8px}}
+@media(max-width:370px){.baseball-score .score-head,.baseball-score .team-row{grid-template-columns:minmax(70px,1.2fr) repeat(var(--periods,9),minmax(12px,.42fr)) repeat(var(--summary-columns,3),minmax(17px,.52fr))}.baseball-score .team-name{font-size:8px}}
