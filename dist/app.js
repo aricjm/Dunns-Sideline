@@ -1,6 +1,6 @@
 const ESPN = 'https://site.api.espn.com/apis/site/v2/sports';
 const TEAMS = [
-  { sport: 'hockey', league: 'nhl', teamId: '20', shortLeague: 'NHL', color: '#00a3e0', periods: 3, keys: ['1', '2', '3', 'OT', 'SO'] },
+  { sport: 'hockey', league: 'nhl', teamId: '20', shortLeague: 'NHL', color: '#00a3e0', periods: 3, keys: ['1', '2', '3', 'OT', 'SO'], logo: './assets/lightning_logo.png' },
   { sport: 'baseball', league: 'mlb', teamId: '30', shortLeague: 'MLB', color: '#79bce8', periods: 9, keys: ['1', '2', '3', '4', '5', '6', '7', '8', '9'] },
   { sport: 'football', league: 'nfl', teamId: '27', shortLeague: 'NFL', color: '#d50a0a', periods: 4, keys: ['Q1', 'Q2', 'Q3', 'Q4', 'OT'] }
 ];
@@ -63,6 +63,14 @@ function renderFilteredFeed(groupByDate) {
     gameList.innerHTML = `<div class="empty-card"><strong>No games for the selected teams</strong><small>${selectedDateMode ? 'Pick another day to check the schedule.' : 'Upcoming Tampa Bay games will appear here.'}</small></div>`;
   }
 }
+function resolveTeamLogo(team, league) {
+  const id = String(team?.id || '');
+  const configured = TEAMS.find(config => config.teamId === id && (!league || config.league === league) && config.logo);
+  if (configured) return configured.logo;
+  const fallback = team?.logo || team?.logos?.[0]?.href;
+  if (typeof fallback === 'string' && fallback.includes('/nhl/500/tb.png')) return './assets/lightning_logo.png';
+  return fallback;
+}
 function getTeam(event, homeAway) { return event.competitions?.[0]?.competitors?.find(c => c.homeAway === homeAway) || {}; }
 function hasFeaturedTeam(event, config) { return event.competitions?.[0]?.competitors?.some(c => String(c.team?.id) === config.teamId); }
 
@@ -75,7 +83,7 @@ async function fetchTeamSchedule(config) {
     const competition = event.competitions?.[0] || {};
     for (const competitor of competition.competitors || []) {
       const team = competitor.team || {};
-      team.logo ||= team.logos?.[0]?.href;
+      team.logo = resolveTeamLogo(team, config.league);
     }
     return { event: { ...event, status: event.status || competition.status }, config };
   }).filter(({ event }) => hasFeaturedTeam(event, config));
@@ -173,7 +181,7 @@ function renderGame(event, config) {
 function renderTeam(competitor, config) {
   const team = competitor.team || {};
   const featured = String(team.id) === config.teamId;
-  const logoSrc = team.logo;
+  const logoSrc = resolveTeamLogo(team, config.league);
   const logo = logoSrc ? `<img src="${safeText(logoSrc)}" alt="" loading="lazy" />` : `<span class="team-monogram">${safeText(team.abbreviation || team.shortDisplayName?.slice(0, 2) || '—')}</span>`;
   const displayName = team.displayName || team.name || '';
   const teamLabel = team.location || team.shortDisplayName || team.abbreviation || '';
@@ -211,9 +219,10 @@ function teamStatMap(team) {
     numeric: comparisonNumber(stat.displayValue ?? stat.value)
   }]));
 }
-function renderComparisonTeam(team, side) {
+function renderComparisonTeam(team, side, league) {
   const data = team?.team || {};
-  const logo = data.logo ? `<img src="${safeText(data.logo)}" alt="" loading="lazy" />` : '';
+  const logoSrc = resolveTeamLogo(data, league);
+  const logo = logoSrc ? `<img src="${safeText(logoSrc)}" alt="" loading="lazy" />` : '';
   const featured = teamIds.has(String(data.id)) ? ' featured-team' : '';
   return `<div class="comparison-team ${side}${featured}">${logo}<span>${safeText(data.shortDisplayName || data.displayName || data.name || 'Team')}</span></div>`;
 }
@@ -236,7 +245,7 @@ function renderGameStatComparison(summary, card) {
     const label = left?.label || right?.label || key;
     return `<div class="comparison-row"><div class="comparison-value away-value">${safeText(left?.display ?? '—')}</div><div class="comparison-track away-track"><span style="--bar-width:${leftWidth}%"></span></div><div class="comparison-category">${safeText(label)}</div><div class="comparison-track home-track"><span style="--bar-width:${rightWidth}%"></span></div><div class="comparison-value home-value">${safeText(right?.display ?? '—')}</div></div>`;
   }).join('');
-  return `<div class="game-comparison${featuredClass}" style="--team-accent:${teamConfig?.color || 'var(--accent)'}"><div class="comparison-team-headings">${renderComparisonTeam(away, 'away')}<span class="comparison-title">TEAM STATS</span>${renderComparisonTeam(home, 'home')}</div>${rows || '<p class="empty-stats">No comparable team stats are available.</p>'}</div>`;
+  return `<div class="game-comparison${featuredClass}" style="--team-accent:${teamConfig?.color || 'var(--accent)'}"><div class="comparison-team-headings">${renderComparisonTeam(away, 'away', card.dataset.league)}<span class="comparison-title">TEAM STATS</span>${renderComparisonTeam(home, 'home', card.dataset.league)}</div>${rows || '<p class="empty-stats">No comparable team stats are available.</p>'}</div>`;
 }
 function extractGameStats(summary, card) {
   return renderGameStatComparison(summary, card);
@@ -700,7 +709,7 @@ function renderStandingsTable(title, entries, league, teamId, opponentIds) {
     const id = String(team.id || '');
     const isFeatured = id === teamId;
     const isOpponent = !isFeatured && opponentIds.has(id);
-    const logo = team.logo || team.logos?.[0]?.href;
+    const logo = resolveTeamLogo(team, league);
     const name = team.shortDisplayName || team.displayName || team.name || team.abbreviation || 'Team';
     const rowClass = isFeatured ? 'standing-featured' : isOpponent ? 'standing-opponent' : '';
     const cells = columns.map(col => `<td>${safeText(standingStat(entry, col.names).displayValue ?? '—')}</td>`).join('');
