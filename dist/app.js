@@ -4,6 +4,12 @@ const TEAMS = [
   { sport: 'baseball', league: 'mlb', teamId: '30', shortLeague: 'MLB', color: '#79bce8', periods: 9, keys: ['1', '2', '3', '4', '5', '6', '7', '8', '9'] },
   { sport: 'football', league: 'nfl', teamId: '27', shortLeague: 'NFL', color: '#d50a0a', periods: 4, keys: ['Q1', 'Q2', 'Q3', 'Q4', 'OT'] }
 ];
+const FAVORITE_LEAGUES = {
+  nhl: { sport: 'hockey', shortLeague: 'NHL', periods: 3, keys: ['1', '2', '3', 'OT', 'SO'] },
+  mlb: { sport: 'baseball', shortLeague: 'MLB', periods: 9, keys: ['1', '2', '3', '4', '5', '6', '7', '8', '9'] },
+  nfl: { sport: 'football', shortLeague: 'NFL', periods: 4, keys: ['Q1', 'Q2', 'Q3', 'Q4', 'OT'] }
+};
+const FAVORITES_STORAGE = 'tampa-bay-sideline-favorites';
 const ZONES = { ET: 'America/New_York', CT: 'America/Chicago', MT: 'America/Denver', PT: 'America/Los_Angeles' };
 const teamIds = new Set(TEAMS.map(team => team.teamId));
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -17,6 +23,45 @@ let selectedDateMode = false;
 const rosterStatsCache = new Map();
 const standingsCache = new Map();
 const visibleLeagues = new Set(TEAMS.map(config => config.league));
+let favoriteStorageError = '';
+function readFavorites() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(FAVORITES_STORAGE) || '[]');
+    if (!Array.isArray(stored)) throw new Error('Expected an array of favorite teams');
+    const keys = new Set();
+    return stored.filter(favorite => {
+      if (!favorite || !Object.hasOwn(FAVORITE_LEAGUES, favorite.league) || !/^\d+$/.test(favorite.id) ||
+          typeof favorite.name !== 'string' || !favorite.name.trim() || !/^#[0-9a-f]{6}$/i.test(favorite.color) ||
+          typeof favorite.selected !== 'boolean') throw new Error('Invalid favorite team');
+      const key = `${favorite.league}:${favorite.id}`;
+      if (keys.has(key)) throw new Error('Duplicate favorite team');
+      keys.add(key);
+      return true;
+    });
+  } catch (error) {
+    console.error('Unable to read saved favorites:', error);
+    favoriteStorageError = 'Saved favorites could not be read on this device.';
+    return [];
+  }
+}
+let favorites = readFavorites();
+function favoriteKey(favorite) { return `favorite:${favorite.league}:${favorite.id}`; }
+function favoriteConfig(favorite) {
+  return { ...FAVORITE_LEAGUES[favorite.league], league: favorite.league, teamId: favorite.id,
+    key: favoriteKey(favorite), color: favorite.color, isFavorite: true };
+}
+const visibleFavoriteTeams = new Set(favorites.filter(favorite => favorite.selected).map(favoriteKey));
+function saveFavorites() {
+  try {
+    localStorage.setItem(FAVORITES_STORAGE, JSON.stringify(favorites));
+    favoriteStorageError = '';
+    return true;
+  } catch (error) {
+    console.error('Unable to save favorite teams:', error);
+    favoriteStorageError = 'Favorites could not be saved on this device.';
+    return false;
+  }
+}
 let feedGames = [];
 let feedErrors = [];
 let feedReady = false;
@@ -49,15 +94,23 @@ function renderGameFeed(games, groupByDate) {
 }
 function renderFilteredFeed(groupByDate) {
   if (!feedReady) return;
-  if (!visibleLeagues.size) {
+  if (!visibleLeagues.size && !visibleFavoriteTeams.size) {
     gameList.innerHTML = '<div class="empty-card"><strong>No teams selected</strong><small>Tap a team above to show its games.</small></div>';
     return;
   }
-  const games = feedGames.filter(({ config }) => visibleLeagues.has(config.league));
+  const selectedGames = new Map();
+  feedGames.forEach(game => {
+    const { config, event } = game;
+    const selected = config.isFavorite ? visibleFavoriteTeams.has(config.key) : visibleLeagues.has(config.league);
+    if (!selected) return;
+    const key = `${config.sport}:${config.league}:${event.id}`;
+    if (!selectedGames.has(key)) selectedGames.set(key, game);
+  });
+  const games = [...selectedGames.values()];
   if (games.length) {
     gameList.innerHTML = renderGameFeed(games, groupByDate);
     if (feedErrors.length) gameList.insertAdjacentHTML('beforeend', '<div class="error-card">Some ESPN scoreboards could not be reached. Showing available games.</div>');
-  } else if (feedErrors.length === TEAMS.length) {
+  } else if (feedErrors.length === TEAMS.length + favorites.length) {
     gameList.innerHTML = '<div class="error-card">Scores could not be loaded from ESPN. Check your connection and pull down to retry.</div>';
   } else {
     gameList.innerHTML = `<div class="empty-card"><strong>No games for the selected teams</strong><small>${selectedDateMode ? 'Pick another day to check the schedule.' : 'Upcoming Tampa Bay games will appear here.'}</small></div>`;
@@ -89,13 +142,54 @@ async function fetchTeamSchedule(config) {
   }).filter(({ event }) => hasFeaturedTeam(event, config));
 }
 async function fetchScoreboard(config, date) {
-  return (await fetchTeamSchedule(config)).filter(({ event }) => {
+  const games = (await fetchTeamSchedule(config)).filter(({ event }) => {
     const gameDate = new Date(event.date || event.competitions?.[0]?.date);
     return hasFeaturedTeam(event, config) && Number.isFinite(gameDate.getTime()) && localDateKey(gameDate) === date;
   });
+  return Promise.all(games.map(loadDetailedScores));
 }
 async function fetchUpcomingSchedule(config) {
-  return (await fetchTeamSchedule(config)).filter(({ event }) => isLiveOrUpcoming(event));
+  const games = (await fetchTeamSchedule(config)).filter(({ event }) => isLiveOrUpcoming(event));
+  return Promise.all(games.map(loadDetailedScores));
+}
+async function loadDetailedScores(game) {
+  const { event, config } = game;
+  const competition = event.competitions?.[0];
+  const competitors = competition?.competitors || [];
+  const state = event.status?.type?.state || competition?.status?.type?.state;
+  if (!event.id || !['in', 'post'].includes(state) || !competitors.length || competitors.every(competitor => competitor.linescores?.length)) return game;
+
+  try {
+    const response = await fetch(`${ESPN}/${config.sport}/${config.league}/summary?event=${encodeURIComponent(event.id)}`, { signal: AbortSignal.timeout(12000) });
+    if (!response.ok) return game;
+    const summary = await response.json();
+    const detailedCompetition = summary.header?.competitions?.[0];
+    if (!detailedCompetition?.competitors?.length) return game;
+
+    const scoresBySide = new Map(detailedCompetition.competitors.map(competitor => [competitor.homeAway, competitor]));
+    const updatedCompetitors = competitors.map(competitor => {
+      const detailed = scoresBySide.get(competitor.homeAway);
+      return detailed ? {
+        ...competitor,
+        score: detailed.score ?? competitor.score,
+        linescores: detailed.linescores ?? competitor.linescores,
+        winner: detailed.winner ?? competitor.winner
+      } : competitor;
+    });
+    const status = detailedCompetition.status || event.status || competition.status;
+    return {
+      ...game,
+      event: {
+        ...event,
+        status,
+        competitions: event.competitions.map((item, index) => index === 0
+          ? { ...item, status, competitors: updatedCompetitors }
+          : item)
+      }
+    };
+  } catch {
+    return game;
+  }
 }
 function isLiveOrUpcoming(event) {
   const state = event.status?.type?.state || event.competitions?.[0]?.status?.type?.state;
@@ -116,7 +210,8 @@ async function loadGames() {
   if (!gameList.children.length || $('.loading-card', gameList)) {
     gameList.innerHTML = '<div class="loading-card"><span class="refresh-spinner"></span><span>Finding Tampa Bay games…</span></div>';
   }
-  const results = await Promise.allSettled(TEAMS.map(config => selectedDateMode ? fetchScoreboard(config, dateInput.value) : fetchUpcomingSchedule(config)));
+  const configs = [...TEAMS, ...favorites.map(favoriteConfig)];
+  const results = await Promise.allSettled(configs.map(config => selectedDateMode ? fetchScoreboard(config, dateInput.value) : fetchUpcomingSchedule(config)));
   if (thisRequest !== requestId) return;
   const games = results.flatMap(result => result.status === 'fulfilled' ? result.value : []);
   $('.live-indicator').hidden = !games.some(({ event, config }) => {
@@ -159,7 +254,7 @@ function renderGame(event, config) {
   const homeScores = periodScores(competition, home, config);
   const periods = Math.max(awayScores.periodCount, homeScores.periodCount);
   const summaryHeaders = config.sport === 'baseball' ? ['R', 'H', 'E'] : ['T'];
-  const state = event.status?.type?.state || 'pre';
+  const state = event.status?.type?.state || competition.status?.type?.state || 'pre';
   const label = state === 'in' ? (event.status?.type?.shortDetail || 'LIVE') : state === 'post' ? 'FINAL' : formatTime(new Date(event.date));
   const leagueCode = config.shortLeague;
   const broadcast = [...new Set([
@@ -171,7 +266,7 @@ function renderGame(event, config) {
   const eventId = safeText(event.id);
   const defaultTab = 'players';
   return `<article class="game-card" data-event="${eventId}" data-sport="${config.sport}" data-league="${config.league}" data-team-id="${config.teamId}" data-state="${safeText(state)}" data-home-team="${safeText(home.team?.id || '')}" data-away-team="${safeText(away.team?.id || '')}" style="--team-accent:${config.color}">
-    <div class="game-meta"><div class="meta-left"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3v3m10-3v3M4 9h16M5 5h14a1 1 0 0 1 1 1v13H4V6a1 1 0 0 1 1-1Z"/></svg><span>${safeText(date)}</span><span class="status ${state === 'in' ? 'live' : ''}">${safeText(label)}</span></div><div class="meta-right"><span class="league-tag">${leagueCode}</span>${broadcast ? `<span class="channel">${safeText(broadcast)}</span>` : ''}</div></div>
+    <div class="game-meta"><div class="meta-left"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3v3m10-3v3M4 9h16M5 5h14a1 1 0 0 1 1 1v13H4V6a1 1 0 0 1 1-1Z"/></svg><span>${safeText(date)}</span><span class="status ${state === 'in' ? 'live' : ''}">${safeText(label)}</span>${state === 'in' ? '<span class="live-game-indicator"><i aria-hidden="true"></i>LIVE</span>' : ''}</div><div class="meta-right"><span class="league-tag">${leagueCode}</span>${broadcast ? `<span class="channel">${safeText(broadcast)}</span>` : ''}</div></div>
     <div class="score-wrap ${config.sport === 'baseball' ? 'baseball-score' : ''}"><div class="score-head" style="--periods:${periods};--summary-columns:${summaryHeaders.length}"><span></span>${periodHeaders.map(h => `<span>${safeText(h)}</span>`).join('')}${summaryHeaders.map(h => `<span>${safeText(h)}</span>`).join('')}</div>
       ${renderTeamRow(away, awayScores.values, periods, config, false)}${renderTeamRow(home, homeScores.values, periods, config, true)}
     </div>
@@ -837,6 +932,127 @@ async function loadSummary(card) {
 
 dateInput.value = todayString();
 $('#timezone-select').value = timezone;
+const favoriteLeague = $('#favorite-league');
+const favoriteSearch = $('#favorite-search');
+const favoriteTeam = $('#favorite-team');
+const favoriteAdd = $('#favorite-add');
+const favoriteStatus = $('#favorite-status');
+const favoriteFilter = $('#favorites-filter');
+const favoriteList = $('#favorite-list');
+let favoriteDirectoryPromise = new Map();
+let directoryTeams = [];
+let directoryRequest = 0;
+function showFavoriteStatus(message = '') {
+  favoriteStatus.textContent = favoriteStorageError || message;
+  const filterStatus = $('#favorite-filter-status');
+  filterStatus.textContent = favoriteStorageError;
+  filterStatus.hidden = !favoriteStorageError;
+}
+function renderFavoriteControls() {
+  favoriteFilter.hidden = favorites.length === 0;
+  if (!favorites.length) favoriteFilter.open = false;
+  $('#favorite-filter-options').innerHTML = favorites.map(favorite =>
+    `<label class="sport-filter-option"><input type="checkbox" data-favorite-key="${safeText(favoriteKey(favorite))}" ${favorite.selected ? 'checked' : ''} /> ${safeText(favorite.name)} (${safeText(FAVORITE_LEAGUES[favorite.league].shortLeague)})</label>`
+  ).join('');
+  favoriteList.innerHTML = favorites.map(favorite =>
+    `<li><span>${safeText(favorite.name)} (${safeText(FAVORITE_LEAGUES[favorite.league].shortLeague)})</span><button type="button" data-remove-favorite="${safeText(favoriteKey(favorite))}" aria-label="Remove ${safeText(favorite.name)} from favorites">Remove</button></li>`
+  ).join('');
+  const selectedCount = favorites.filter(favorite => favorite.selected).length;
+  const summary = $('summary', favoriteFilter);
+  summary.classList.toggle('active', selectedCount > 0);
+  summary.setAttribute('aria-label', `Favorites, ${selectedCount} of ${favorites.length} teams selected`);
+  $('.filter-count', summary).textContent = `${selectedCount}/${favorites.length}`;
+  const selectAll = $('.select-all-favorites', favoriteFilter);
+  selectAll.checked = favorites.length > 0 && selectedCount === favorites.length;
+  selectAll.indeterminate = selectedCount > 0 && selectedCount < favorites.length;
+}
+function renderFavoriteDirectory() {
+  const league = favoriteLeague.value;
+  const search = favoriteSearch.value.trim().toLocaleLowerCase();
+  const existing = new Set(favorites.filter(favorite => favorite.league === league).map(favorite => favorite.id));
+  const teams = directoryTeams.filter(team => !existing.has(team.id) && team.name.toLocaleLowerCase().includes(search));
+  favoriteTeam.innerHTML = `<option value="">${teams.length ? 'Choose a team' : 'No teams found'}</option>` +
+    teams.map(team => `<option value="${safeText(team.id)}">${safeText(team.name)}</option>`).join('');
+  favoriteTeam.disabled = !teams.length;
+  favoriteAdd.disabled = true;
+}
+favoriteLeague.addEventListener('change', async () => {
+  const league = favoriteLeague.value;
+  const currentRequest = ++directoryRequest;
+  directoryTeams = [];
+  favoriteSearch.value = '';
+  favoriteSearch.disabled = true;
+  favoriteTeam.disabled = true;
+  favoriteAdd.disabled = true;
+  favoriteTeam.innerHTML = '<option value="">Choose a league first</option>';
+  showFavoriteStatus();
+  if (!Object.hasOwn(FAVORITE_LEAGUES, league)) return;
+  favoriteTeam.innerHTML = '<option value="">Loading teams…</option>';
+  try {
+    if (!favoriteDirectoryPromise.has(league)) {
+      const { sport } = FAVORITE_LEAGUES[league];
+      const request = fetch(`${ESPN}/${sport}/${league}/teams?limit=100`, { signal: AbortSignal.timeout(12000) })
+        .then(response => {
+          if (!response.ok) throw new Error(`Team directory returned HTTP ${response.status}`);
+          return response.json();
+        })
+        .then(data => {
+          const entries = data.sports?.[0]?.leagues?.[0]?.teams || data.leagues?.[0]?.teams || [];
+          const teams = entries.map(entry => entry.team || entry).filter(team => /^\d+$/.test(String(team.id)) && team.displayName)
+            .map(team => ({ id: String(team.id), name: team.displayName, color: `#${String(team.color || '00a3e0').replace(/^#/, '')}` }))
+            .sort((a, b) => a.name.localeCompare(b.name));
+          if (!teams.length) throw new Error('No teams in directory response');
+          return teams;
+        })
+        .catch(error => {
+          favoriteDirectoryPromise.delete(league);
+          throw error;
+        });
+      favoriteDirectoryPromise.set(league, request);
+    }
+    const teams = await favoriteDirectoryPromise.get(league);
+    if (currentRequest !== directoryRequest) return;
+    directoryTeams = teams;
+    favoriteSearch.disabled = false;
+    renderFavoriteDirectory();
+  } catch (error) {
+    if (currentRequest !== directoryRequest) return;
+    console.error('Unable to load the favorite team directory:', error);
+    favoriteTeam.innerHTML = '<option value="">Teams unavailable</option>';
+    showFavoriteStatus('Could not load teams. Select the league again to retry.');
+  }
+});
+favoriteSearch.addEventListener('input', renderFavoriteDirectory);
+favoriteTeam.addEventListener('change', () => { favoriteAdd.disabled = !favoriteTeam.value; });
+favoriteAdd.addEventListener('click', () => {
+  const team = directoryTeams.find(item => item.id === favoriteTeam.value);
+  const league = favoriteLeague.value;
+  if (!team || !Object.hasOwn(FAVORITE_LEAGUES, league)) {
+    showFavoriteStatus('Choose a league and team first.');
+    return;
+  }
+  const favorite = { ...team, league, selected: true };
+  favorites.push(favorite);
+  visibleFavoriteTeams.add(favoriteKey(favorite));
+  saveFavorites();
+  renderFavoriteControls();
+  showFavoriteStatus(`${team.name} added to favorites.`);
+  loadGames();
+});
+favoriteList.addEventListener('click', event => {
+  const button = event.target.closest('button[data-remove-favorite]');
+  if (!button) return;
+  const index = favorites.findIndex(favorite => favoriteKey(favorite) === button.dataset.removeFavorite);
+  if (index < 0) return;
+  const [removed] = favorites.splice(index, 1);
+  visibleFavoriteTeams.delete(favoriteKey(removed));
+  saveFavorites();
+  renderFavoriteControls();
+  showFavoriteStatus(`${removed.name} removed from favorites.`);
+  loadGames();
+});
+renderFavoriteControls();
+showFavoriteStatus();
 $('#settings-button').addEventListener('click', () => $('#settings-dialog').showModal());
 $('#timezone-select').addEventListener('change', event => {
   timezone = event.target.value;
@@ -865,8 +1081,24 @@ gameList.addEventListener('click', event => {
   content.querySelectorAll('.stats-tabs button').forEach(item => item.classList.toggle('selected', item === button));
   content.querySelectorAll('.stats-pane').forEach(pane => pane.classList.toggle('selected', pane.dataset.pane === button.dataset.tab));
 });
+$('.team-pills').addEventListener('change', event => {
+  const checkbox = event.target.closest('input[data-favorite-key], input.select-all-favorites');
+  if (!checkbox) return;
+  if (checkbox.classList.contains('select-all-favorites')) {
+    favorites.forEach(favorite => { favorite.selected = checkbox.checked; });
+  } else {
+    const favorite = favorites.find(item => favoriteKey(item) === checkbox.dataset.favoriteKey);
+    if (favorite) favorite.selected = checkbox.checked;
+  }
+  visibleFavoriteTeams.clear();
+  favorites.filter(favorite => favorite.selected).forEach(favorite => visibleFavoriteTeams.add(favoriteKey(favorite)));
+  saveFavorites();
+  renderFavoriteControls();
+  showFavoriteStatus();
+  renderFilteredFeed(!selectedDateMode);
+});
 $('.team-pills').addEventListener('click', event => {
-  const button = event.target.closest('.team-pill');
+  const button = event.target.closest('button.team-pill');
   if (!button) return;
   const { league } = button.dataset;
   if (visibleLeagues.has(league)) visibleLeagues.delete(league);

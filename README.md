@@ -1,4 +1,4 @@
-# Tampa Bay Sideline
+# Dunns Sideline
 
 A mobile-first scoreboard for Tampa Bay Lightning, Rays, and Buccaneers fans. It shows only the Lightning's NHL games, the Rays' MLB games, and the Buccaneers' NFL games. The static site is designed for GitHub Pages. Schedules and scores come from ESPN's public, unofficial JSON API; game summaries provide expandable team comparisons and sport-specific player box scores. The selected time zone is saved in the browser's `localStorage` and defaults to Eastern Time.
 
