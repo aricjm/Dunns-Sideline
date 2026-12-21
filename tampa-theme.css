@@ -12,7 +12,7 @@ body{background:radial-gradient(ellipse 82% 430px at 50% -260px,#123e60 0%,trans
 .hero h1{font-size:40px;margin:10px 0 8px}
 .hero h1 em,.section-heading h2 span{color:#67c8ef}
 .hero-ball{width:min(54%,540px);height:auto;aspect-ratio:2026/869;right:48px;border:0;background:transparent;box-shadow:none;transform:translateY(-50%);gap:0}
-.hero-ball:before{inset:13px;border-color:#178bbb}.hero-ball:after{inset:27px;border-color:#206087}
+.hero-ball:before,.hero-ball:after{display:none}
 .hero-ball img{display:block;width:100%;height:auto;object-fit:contain;transform:none;filter:drop-shadow(0 10px 20px #0008)}
 .team-pills .team-pill.active{border-color:color-mix(in srgb,var(--team-accent) 55%,#294055);background:color-mix(in srgb,var(--team-accent) 14%,#181a1c);color:#f1f5f8}
 .team-pill.active .team-icon,.team-pill.active b{color:var(--team-accent)}
